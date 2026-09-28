@@ -1,0 +1,70 @@
+name: Build NeuralScale Open GPU
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - "src/OpenScale*"
+      - "src/open_chunks/**"
+      - "NeuralScaleOpen.vcxproj"
+      - "scripts/*open.ps1"
+      - ".github/workflows/build-open-windows.yml"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: Enable MSVC command-line tools
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build Open GPU AEX
+        shell: powershell
+        run: .\scripts\build-open.ps1
+
+      - name: Download portable Real-ESRGAN
+        shell: powershell
+        run: |
+          $u = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip"
+          Invoke-WebRequest -Uri $u -OutFile realesrgan.zip
+          Expand-Archive realesrgan.zip -DestinationPath external_tools\realesrgan_unpack -Force
+
+      - name: Download portable RIFE
+        shell: powershell
+        run: |
+          $u = "https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-windows.zip"
+          Invoke-WebRequest -Uri $u -OutFile rife.zip
+          Expand-Archive rife.zip -DestinationPath external_tools\rife_unpack -Force
+
+      - name: Package self-contained plugin
+        shell: powershell
+        run: |
+          $root = "package\NeuralScale"
+          New-Item -ItemType Directory -Force "$root\tools\realesrgan" | Out-Null
+          New-Item -ItemType Directory -Force "$root\tools\rife" | Out-Null
+          Copy-Item build\open\Release\NeuralScaleOpenGPU.aex "$root\"
+          Copy-Item README_OPEN.md "$root\README.md"
+
+          $re = Get-ChildItem external_tools\realesrgan_unpack -Recurse -Filter realesrgan-ncnn-vulkan.exe | Select-Object -First 1
+          if (-not $re) { throw "Real-ESRGAN executable not found in downloaded archive." }
+          Copy-Item "$($re.Directory.FullName)\*" "$root\tools\realesrgan\" -Recurse -Force
+
+          $rf = Get-ChildItem external_tools\rife_unpack -Recurse -Filter rife-ncnn-vulkan.exe | Select-Object -First 1
+          if (-not $rf) { throw "RIFE executable not found in downloaded archive." }
+          Copy-Item "$($rf.Directory.FullName)\*" "$root\tools\rife\" -Recurse -Force
+
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/xinntao/Real-ESRGAN-ncnn-vulkan/master/LICENSE" -OutFile "$root\tools\realesrgan\LICENSE_PROJECT.txt"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/master/LICENSE" -OutFile "$root\tools\rife\LICENSE_PROJECT.txt"
+
+          Compress-Archive -Path package\NeuralScale -DestinationPath NeuralScaleOpenGPU_AE2026_v0.4.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NeuralScaleOpenGPU-AE2026-v0.4
+          path: NeuralScaleOpenGPU_AE2026_v0.4.zip
+          if-no-files-found: error
+          compression-level: 0
