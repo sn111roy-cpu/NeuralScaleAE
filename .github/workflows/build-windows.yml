@@ -1,0 +1,30 @@
+name: Build NeuralScale RTX
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths-ignore: [ "README.md" ]
+
+jobs:
+  build:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build x64 AEX
+        shell: powershell
+        run: .\scripts\build.ps1
+      - name: Package
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item build\Release\NeuralScaleRTX.aex package\
+          Copy-Item README.md package\
+          Compress-Archive -Path package\* -DestinationPath NeuralScaleRTX_AE2026.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NeuralScaleRTX-AE2026
+          path: NeuralScaleRTX_AE2026.zip
+          if-no-files-found: error
