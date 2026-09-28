@@ -131,6 +131,24 @@ static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*
     AEFX_CLR_STRUCT(def);
     PF_ADD_FLOAT_SLIDERX("Saturation", 0, 200, 0, 180, 100, PF_Precision_TENTHS, 0, 0, OD_SATURATION);
 
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX("Temperature", -100, 100, -50, 50, 0, PF_Precision_TENTHS, 0, 0, OD_TEMPERATURE);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX("Tint", -100, 100, -50, 50, 0, PF_Precision_TENTHS, 0, 0, OD_TINT);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX("Vibrance", -100, 100, -50, 80, 12, PF_Precision_TENTHS, 0, 0, OD_VIBRANCE);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX("Highlights", -100, 100, -70, 50, -12, PF_Precision_TENTHS, 0, 0, OD_HIGHLIGHTS);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX("Shadows", -100, 100, -50, 70, 8, PF_Precision_TENTHS, 0, 0, OD_SHADOWS);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX("Skin Protect", 0, 100, 0, 100, 75, PF_Precision_TENTHS, 0, 0, OD_SKIN_PROTECT);
+
     out_data->num_params = OP_NUM_PARAMS;
     return PF_Err_NONE;
 }
