@@ -90,10 +90,12 @@ extern "C" DllExport PF_Err PluginDataEntryFunction2(
     SPBasicSuite*,
     const char*,
     const char*) {
-    return PF_REGISTER_EFFECT_EXT2(inPtr, inPluginDataCallBackPtr,
-                                   NSO_NAME, NSO_MATCH_NAME, NSO_CATEGORY,
-                                   AE_RESERVED_INFO, "EffectMain",
-                                   "https://github.com/sn111roy-cpu/NeuralScaleAE");
+    PF_Err result = PF_Err_INVALID_CALLBACK;
+    result = PF_REGISTER_EFFECT_EXT2(inPtr, inPluginDataCallBackPtr,
+                                     NSO_NAME, NSO_MATCH_NAME, NSO_CATEGORY,
+                                     AE_RESERVED_INFO, "EffectMain",
+                                     "https://github.com/sn111roy-cpu/NeuralScaleAE");
+    return result;
 }
 
 PF_Err EffectMain(PF_Cmd cmd,
