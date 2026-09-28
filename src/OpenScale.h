@@ -21,7 +21,7 @@
 #include <vector>
 
 #define NSO_MAJOR_VERSION 0
-#define NSO_MINOR_VERSION 4
+#define NSO_MINOR_VERSION 5
 #define NSO_BUG_VERSION   0
 #define NSO_STAGE_VERSION PF_Stage_DEVELOP
 #define NSO_BUILD_VERSION 1
@@ -52,6 +52,12 @@ enum OpenParams {
     OP_EXPOSURE,
     OP_CONTRAST,
     OP_SATURATION,
+    OP_TEMPERATURE,
+    OP_TINT,
+    OP_VIBRANCE,
+    OP_HIGHLIGHTS,
+    OP_SHADOWS,
+    OP_SKIN_PROTECT,
     OP_NUM_PARAMS
 };
 
@@ -64,7 +70,13 @@ enum OpenDiskIds {
     OD_GRADE_STRENGTH,
     OD_EXPOSURE,
     OD_CONTRAST,
-    OD_SATURATION
+    OD_SATURATION,
+    OD_TEMPERATURE,
+    OD_TINT,
+    OD_VIBRANCE,
+    OD_HIGHLIGHTS,
+    OD_SHADOWS,
+    OD_SKIN_PROTECT
 };
 
 extern "C" {
