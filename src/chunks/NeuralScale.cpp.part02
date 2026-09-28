@@ -34,12 +34,28 @@
 
 static PF_Err Render(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output) {
     const A_long mode = params[P_MODE]->u.pd.value;
-    const int quality = static_cast<int>(params[P_QUALITY]->u.pd.value);
-    const float rtxStrength = static_cast<float>(params[P_STRENGTH]->u.fs_d.value / 100.0);
-    const float gradeStrength = static_cast<float>(params[P_GRADE_STRENGTH]->u.fs_d.value);
-    const float exposure = static_cast<float>(params[P_EXPOSURE]->u.fs_d.value);
-    const float contrast = static_cast<float>(params[P_CONTRAST]->u.fs_d.value);
-    const float saturation = static_cast<float>(params[P_SATURATION]->u.fs_d.value);
+    const A_long preset = params[P_PRESET]->u.pd.value;
+    int quality = static_cast<int>(params[P_QUALITY]->u.pd.value);
+    float rtxStrength = static_cast<float>(params[P_STRENGTH]->u.fs_d.value / 100.0);
+    float gradeStrength = static_cast<float>(params[P_GRADE_STRENGTH]->u.fs_d.value);
+    float exposure = static_cast<float>(params[P_EXPOSURE]->u.fs_d.value);
+    float contrast = static_cast<float>(params[P_CONTRAST]->u.fs_d.value);
+    float saturation = static_cast<float>(params[P_SATURATION]->u.fs_d.value);
+
+    // Presets intentionally bias the existing controls rather than changing project settings.
+    switch (preset) {
+        case 2: // Realistic
+            quality = 3; rtxStrength = 0.55f; gradeStrength = 42.0f; contrast = 104.0f; saturation = 102.0f; break;
+        case 3: // Cinematic
+            quality = 3; rtxStrength = 0.50f; gradeStrength = 62.0f; exposure -= 0.08f; contrast = 112.0f; saturation = 96.0f; break;
+        case 4: // Skin Detail
+            quality = 3; rtxStrength = 0.42f; gradeStrength = 38.0f; contrast = 101.0f; saturation = 101.0f; break;
+        case 5: // Environment Detail
+            quality = 4; rtxStrength = 0.68f; gradeStrength = 48.0f; contrast = 108.0f; saturation = 104.0f; break;
+        case 6: // Clean 4K
+            quality = 4; rtxStrength = 0.58f; gradeStrength = 36.0f; contrast = 103.0f; saturation = 100.0f; break;
+        default: break;
+    }
 
     switch (mode) {
         case MODE_VSR:
@@ -69,6 +85,16 @@ static PF_Err Render(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* para
             if (!RunNvidiaScale(params[P_INPUT]->u.ld, output, false, quality, rtxStrength))
                 CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
             SmartGrade(output, gradeStrength, exposure, contrast, saturation);
+            break;
+
+        case MODE_DENOISE:
+            if (!RunNvidiaScale(params[P_INPUT]->u.ld, output, false, quality + 7, rtxStrength))
+                CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
+            break;
+
+        case MODE_DEBLUR:
+            if (!RunNvidiaScale(params[P_INPUT]->u.ld, output, false, quality + 11, rtxStrength))
+                CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
             break;
 
         case MODE_DLSS5_BRIDGE:
