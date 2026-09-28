@@ -20,8 +20,8 @@
 #include <string>
 #include <vector>
 
-#define NSO_MAJOR_VERSION 0
-#define NSO_MINOR_VERSION 5
+#define NSO_MAJOR_VERSION 1
+#define NSO_MINOR_VERSION 1
 #define NSO_BUG_VERSION   0
 #define NSO_STAGE_VERSION PF_Stage_DEVELOP
 #define NSO_BUILD_VERSION 1
