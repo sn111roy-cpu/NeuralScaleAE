@@ -112,15 +112,20 @@
             var g = this.graphics;
             var width = this.size.width;
             var height = this.size.height;
+            var bg = g.newBrush(g.BrushType.SOLID_COLOR, [0.055,0.055,0.060,1]);
+            g.rectPath(0, 0, width, height);
+            g.fillPath(bg);
+
             var steps = 64;
             var i, t, r, gr, b, brush;
+            var stripeH = 8;
             for (i = 0; i < steps; i++) {
                 t = i / (steps - 1);
                 r = 0.95 + (1.00 - 0.95) * t;
-                gr = 0.08 + (0.42 - 0.08) * t;
-                b = 0.02;
+                gr = 0.05 + (0.48 - 0.05) * t;
+                b = 0.01;
                 brush = g.newBrush(g.BrushType.SOLID_COLOR, [r, gr, b, 1]);
-                g.rectPath(i * width / steps, 0, Math.ceil(width / steps) + 1, height);
+                g.rectPath(i * width / steps, height - stripeH, Math.ceil(width / steps) + 1, stripeH);
                 g.fillPath(brush);
             }
         };
