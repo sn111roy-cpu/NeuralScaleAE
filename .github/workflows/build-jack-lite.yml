@@ -69,11 +69,11 @@ jobs:
           if (-not $m) { throw "rife-v4.6 model not found" }
           Copy-Item "$($m.FullName)\*" "$root\tools\rife\models\rife-v4.6\" -Recurse -Force
 
-          @"
-JACK Neural Studio Lite
-Includes JACK Neural OpenGPU + ScriptUI panel + trimmed Real-ESRGAN/RIFE runtime.
-No NGC/Maxine installation required for these open-GPU features.
-"@ | Set-Content "$root\README_LITE.txt"
+          @(
+            "JACK Neural Studio Lite",
+            "Includes JACK Neural OpenGPU + ScriptUI panel + trimmed Real-ESRGAN/RIFE runtime.",
+            "No NGC/Maxine installation required for these open-GPU features."
+          ) | Set-Content "$root\README_LITE.txt"
 
           Compress-Archive -Path package\JACK_Neural_Studio -DestinationPath JACK_Neural_Studio_Lite.zip -Force
 
