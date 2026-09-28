@@ -1,5 +1,8 @@
 #include "NeuralScale.h"
 
+// Required by NVIDIA Maxine proxy loader; null means use the installed SDK path.
+char* g_nvVFXSDKPath = nullptr;
+
 namespace {
 
 struct Rgba8 {
