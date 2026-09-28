@@ -7,13 +7,29 @@ static PF_Err Render(PF_InData* in_data, PF_OutData*, PF_ParamDef* params[], PF_
     float exposure = static_cast<float>(params[OP_EXPOSURE]->u.fs_d.value);
     float contrast = static_cast<float>(params[OP_CONTRAST]->u.fs_d.value);
     float saturation = static_cast<float>(params[OP_SATURATION]->u.fs_d.value);
+    float temperature = static_cast<float>(params[OP_TEMPERATURE]->u.fs_d.value);
+    float tint = static_cast<float>(params[OP_TINT]->u.fs_d.value);
+    float vibrance = static_cast<float>(params[OP_VIBRANCE]->u.fs_d.value);
+    float highlights = static_cast<float>(params[OP_HIGHLIGHTS]->u.fs_d.value);
+    float shadows = static_cast<float>(params[OP_SHADOWS]->u.fs_d.value);
+    float skinProtect = static_cast<float>(params[OP_SKIN_PROTECT]->u.fs_d.value);
 
     switch (preset) {
-        case 2: strength = 0.55f; gradeStrength = 42; contrast = 104; saturation = 102; break;
-        case 3: strength = 0.50f; gradeStrength = 62; exposure -= 0.08f; contrast = 112; saturation = 96; break;
-        case 4: strength = 0.42f; gradeStrength = 36; contrast = 101; saturation = 101; break;
-        case 5: strength = 0.68f; gradeStrength = 48; contrast = 108; saturation = 104; break;
-        case 6: strength = 0.58f; gradeStrength = 34; contrast = 103; saturation = 100; break;
+        case 2: // Realistic
+            strength = 0.55f; gradeStrength = 52; contrast = 104; saturation = 101;
+            temperature = 1; tint = 0; vibrance = 12; highlights = -14; shadows = 8; skinProtect = 82; break;
+        case 3: // Cinematic
+            strength = 0.50f; gradeStrength = 68; exposure -= 0.06f; contrast = 111; saturation = 94;
+            temperature = 7; tint = 2; vibrance = 10; highlights = -24; shadows = -3; skinProtect = 72; break;
+        case 4: // Skin Detail
+            strength = 0.42f; gradeStrength = 46; contrast = 101; saturation = 100;
+            temperature = 4; tint = 3; vibrance = 6; highlights = -12; shadows = 11; skinProtect = 95; break;
+        case 5: // Environment Detail
+            strength = 0.68f; gradeStrength = 56; contrast = 107; saturation = 102;
+            temperature = -2; tint = 0; vibrance = 19; highlights = -20; shadows = 9; skinProtect = 58; break;
+        case 6: // Clean 4K
+            strength = 0.58f; gradeStrength = 42; contrast = 103; saturation = 100;
+            temperature = 0; tint = 0; vibrance = 9; highlights = -10; shadows = 5; skinProtect = 86; break;
         default: break;
     }
 
@@ -34,13 +50,15 @@ static PF_Err Render(PF_InData* in_data, PF_OutData*, PF_ParamDef* params[], PF_
 
         case OM_SMART_COLOR:
             CopyOrScaleBilinear(params[OP_INPUT]->u.ld, output);
-            SmartGrade(output, gradeStrength, exposure, contrast, saturation);
+            SmartGrade(output, gradeStrength, exposure, contrast, saturation,
+                       temperature, tint, vibrance, highlights, shadows, skinProtect);
             break;
 
         case OM_NEURAL_RENDER:
             if (!RunRealESRGAN(params[OP_INPUT]->u.ld, output, false, strength))
                 CopyOrScaleBilinear(params[OP_INPUT]->u.ld, output);
-            SmartGrade(output, gradeStrength, exposure, contrast, saturation);
+            SmartGrade(output, gradeStrength, exposure, contrast, saturation,
+                       temperature, tint, vibrance, highlights, shadows, skinProtect);
             break;
 
         case OM_DENOISE:
