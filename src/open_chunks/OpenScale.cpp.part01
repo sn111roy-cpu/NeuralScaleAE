@@ -1,0 +1,188 @@
+
+static bool RunHidden(const std::wstring& exe, const std::wstring& args, const std::wstring& workDir, DWORD timeoutMs = 600000) {
+    std::wstring cmd = L"\"" + exe + L"\" " + args;
+    std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
+    mutableCmd.push_back(0);
+    STARTUPINFOW si{};
+    PROCESS_INFORMATION pi{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    BOOL launched = CreateProcessW(exe.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE,
+                                   CREATE_NO_WINDOW, nullptr,
+                                   workDir.empty() ? nullptr : workDir.c_str(), &si, &pi);
+    if (!launched) return false;
+    const DWORD wait = WaitForSingleObject(pi.hProcess, timeoutMs);
+    DWORD code = 1;
+    if (wait == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &code);
+    else TerminateProcess(pi.hProcess, 1);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return wait == WAIT_OBJECT_0 && code == 0;
+}
+
+static bool RunRealESRGAN(const PF_LayerDef& input, PF_LayerDef* output, bool restorationOnly, float strength) {
+    const std::wstring baseDir = PluginDir();
+    const std::wstring toolDir = baseDir + L"\\tools\\realesrgan";
+    const std::wstring exe = toolDir + L"\\realesrgan-ncnn-vulkan.exe";
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+
+    const std::wstring base = TempBase();
+    if (base.empty()) return false;
+    const std::wstring in = base + L"_in.png";
+    const std::wstring out = base + L"_out.png";
+    bool ok = false;
+
+    if (!SaveLayerPng(input, in)) goto cleanup;
+
+    {
+        float requested = output->width / static_cast<float>(std::max(1L, input.width));
+        int toolScale = restorationOnly ? 2 : (requested <= 2.0f ? 2 : 4);
+        std::wstring model = strength < 0.35f ? L"realesrnet-x4plus" : L"realesrgan-x4plus";
+        std::wstring args = L"-i \"" + in + L"\" -o \"" + out + L"\" -n " + model +
+                            L" -s " + std::to_wstring(toolScale) + L" -g 0 -f png";
+        if (!RunHidden(exe, args, toolDir)) goto cleanup;
+    }
+
+    if (!LoadPngScaled(out, output)) goto cleanup;
+    RestoreScaledAlpha(input, output);
+    ok = true;
+
+cleanup:
+    DeleteFileW(in.c_str());
+    DeleteFileW(out.c_str());
+    return ok;
+}
+
+static bool RunRIFE(const PF_LayerDef& a, const PF_LayerDef& b, PF_LayerDef* output) {
+    const std::wstring baseDir = PluginDir();
+    const std::wstring toolDir = baseDir + L"\\tools\\rife";
+    const std::wstring exe = toolDir + L"\\rife-ncnn-vulkan.exe";
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+
+    const std::wstring base = TempBase();
+    if (base.empty()) return false;
+    const std::wstring in0 = base + L"_0.png";
+    const std::wstring in1 = base + L"_1.png";
+    const std::wstring out = base + L"_mid.png";
+    bool ok = false;
+
+    if (!SaveLayerPng(a, in0) || !SaveLayerPng(b, in1)) goto cleanup;
+
+    {
+        std::wstring args = L"-0 \"" + in0 + L"\" -1 \"" + in1 + L"\" -o \"" + out +
+                            L"\" -m models/rife-v4.6 -g 0";
+        if (!RunHidden(exe, args, toolDir)) goto cleanup;
+    }
+
+    if (!LoadPngScaled(out, output)) goto cleanup;
+    ok = true;
+
+cleanup:
+    DeleteFileW(in0.c_str());
+    DeleteFileW(in1.c_str());
+    DeleteFileW(out.c_str());
+    return ok;
+}
+
+static PF_Err About(PF_InData*, PF_OutData* out_data, PF_ParamDef*[], PF_LayerDef*) {
+    PF_SPRINTF(out_data->return_msg,
+               "%s v%d.%d.%d\rNo NGC, no CUDA/PyTorch install. Uses bundled open-source Real-ESRGAN + RIFE ncnn Vulkan tools.",
+               NSO_NAME, NSO_MAJOR_VERSION, NSO_MINOR_VERSION, NSO_BUG_VERSION);
+    return PF_Err_NONE;
+}
+
+static PF_Err GlobalSetup(PF_InData*, PF_OutData* out_data, PF_ParamDef*[], PF_LayerDef*) {
+    out_data->my_version = PF_VERSION(NSO_MAJOR_VERSION, NSO_MINOR_VERSION, NSO_BUG_VERSION,
+                                      NSO_STAGE_VERSION, NSO_BUILD_VERSION);
+    out_data->out_flags = PF_OutFlag_I_EXPAND_BUFFER | PF_OutFlag_I_HAVE_EXTERNAL_DEPENDENCIES;
+    out_data->out_flags2 = 0;
+    return PF_Err_NONE;
+}
+
+static PF_Err ParamsSetup(PF_InData*, PF_OutData* out_data, PF_ParamDef*[], PF_LayerDef*) {
+    PF_ParamDef def;
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP("Preset", 6, 2, "Custom|Realistic|Cinematic|Skin Detail|Environment Detail|Clean 4K", OD_PRESET);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP("Mode", 8, OM_SUPER_RES,
+                 "AI Super Resolution (Real-ESRGAN)|Fast AI Upscale|AI Frame Interpolation (RIFE)|Neural AA|Smart Color Grade|AI Neural Render|AI Denoise|AI Deblur",
+                 OD_MODE);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP("Scale", 5, 3, "1.333x|1.5x|2x|3x|4x", OD_SCALE);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX("AI Strength", 0, 100, 0, 100, 58, PF_Precision_TENTHS, 0, 0, OD_STRENGTH);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX("Source FPS", 1, 240, 1, 240, 30, PF_Precision_TENTHS, 0, 0, OD_SOURCE_FPS);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX("Smart Grade Strength", 0, 100, 0, 100, 50, PF_Precision_TENTHS, 0, 0, OD_GRADE_STRENGTH);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX("Exposure (EV)", -4, 4, -2, 2, 0, PF_Precision_HUNDREDTHS, 0, 0, OD_EXPOSURE);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX("Contrast", 0, 200, 50, 160, 100, PF_Precision_TENTHS, 0, 0, OD_CONTRAST);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_FLOAT_SLIDERX("Saturation", 0, 200, 0, 180, 100, PF_Precision_TENTHS, 0, 0, OD_SATURATION);
+
+    out_data->num_params = OP_NUM_PARAMS;
+    return PF_Err_NONE;
+}
+
+static PF_Err FrameSetup(PF_InData*, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef*) {
+    const A_long mode = params[OP_MODE]->u.pd.value;
+    const PF_LayerDef& input = params[OP_INPUT]->u.ld;
+    if (IsResizeMode(mode)) {
+        const float s = ScaleFromPopup(params[OP_SCALE]->u.pd.value);
+        out_data->width = static_cast<A_long>(std::lround(input.width * s));
+        out_data->height = static_cast<A_long>(std::lround(input.height * s));
+    } else {
+        out_data->width = input.width;
+        out_data->height = input.height;
+    }
+    out_data->origin.h = 0;
+    out_data->origin.v = 0;
+    return PF_Err_NONE;
+}
+
+static PF_Err RenderFrameInterpolation(PF_InData* in_data, PF_ParamDef* params[], PF_LayerDef* output) {
+    PF_Err err = PF_Err_NONE, err2 = PF_Err_NONE;
+    const double sourceFps = std::max(1.0, params[OP_SOURCE_FPS]->u.fs_d.value);
+    const double ticks = static_cast<double>(in_data->time_scale) / sourceFps;
+    if (ticks < 1.0) {
+        CopyOrScaleBilinear(params[OP_INPUT]->u.ld, output);
+        return PF_Err_NONE;
+    }
+    const double q = static_cast<double>(in_data->current_time) / ticks;
+    const double baseIndex = std::floor(q + 1e-8);
+    const float phase = static_cast<float>(q - baseIndex);
+    if (phase < 0.001f || phase > 0.999f) {
+        CopyOrScaleBilinear(params[OP_INPUT]->u.ld, output);
+        return PF_Err_NONE;
+    }
+
+    const A_long t0 = static_cast<A_long>(std::llround(baseIndex * ticks));
+    const A_long t1 = static_cast<A_long>(std::llround((baseIndex + 1.0) * ticks));
+    PF_ParamDef p0, p1;
+    AEFX_CLR_STRUCT(p0); AEFX_CLR_STRUCT(p1);
+    ERR(PF_CHECKOUT_PARAM(in_data, OP_INPUT, t0, in_data->time_step, in_data->time_scale, &p0));
+    ERR(PF_CHECKOUT_PARAM(in_data, OP_INPUT, t1, in_data->time_step, in_data->time_scale, &p1));
+    if (!err && p0.u.ld.data && p1.u.ld.data) {
+        if (std::fabs(phase - 0.5f) < 0.08f) {
+            if (!RunRIFE(p0.u.ld, p1.u.ld, output)) BlendFrames(p0.u.ld, p1.u.ld, output, phase);
+        } else {
+            BlendFrames(p0.u.ld, p1.u.ld, output, phase);
+        }
+    } else {
+        CopyOrScaleBilinear(params[OP_INPUT]->u.ld, output);
+    }
+    ERR2(PF_CHECKIN_PARAM(in_data, &p0));
+    ERR2(PF_CHECKIN_PARAM(in_data, &p1));
+    return err;
+}
