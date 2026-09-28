@@ -85,7 +85,7 @@ cleanup:
     return ok;
 }
 
-static PF_Err About(PF_InData*, PF_OutData* out_data, PF_ParamDef*[], PF_LayerDef*) {
+static PF_Err About(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*[], PF_LayerDef*) {
     PF_SPRINTF(out_data->return_msg,
                "%s v%d.%d.%d\rNo NGC, no CUDA/PyTorch install. Uses bundled open-source Real-ESRGAN + RIFE ncnn Vulkan tools.",
                NSO_NAME, NSO_MAJOR_VERSION, NSO_MINOR_VERSION, NSO_BUG_VERSION);
