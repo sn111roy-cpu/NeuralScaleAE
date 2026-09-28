@@ -1,0 +1,174 @@
+        }
+    }
+    if (!n) return;
+    mr /= n; mg /= n; mb /= n; ml /= n;
+
+    const float ai = clampf(gradeStrength / 100.0f, 0.0f, 1.0f);
+    const double gray = std::max(1e-5, (mr + mg + mb) / 3.0);
+    const float wr = static_cast<float>(std::pow(gray / std::max(1e-5, mr), 0.35 * ai));
+    const float wg = static_cast<float>(std::pow(gray / std::max(1e-5, mg), 0.35 * ai));
+    const float wb = static_cast<float>(std::pow(gray / std::max(1e-5, mb), 0.35 * ai));
+    const float autoEV = clampf(static_cast<float>(std::log2(0.43 / std::max(0.03, ml))), -1.25f, 1.25f) * ai;
+    const float gain = std::pow(2.0f, exposureEV + autoEV);
+    const float contrast = contrastPct / 100.0f;
+    const float sat = saturationPct / 100.0f;
+
+    for (int y = 0; y < h; ++y) {
+        auto* row = reinterpret_cast<PF_Pixel8*>(static_cast<uint8_t*>(img->data) + y * img->rowbytes);
+        for (int x = 0; x < w; ++x) {
+            float r = (row[x].red / 255.0f) * wr * gain;
+            float g = (row[x].green / 255.0f) * wg * gain;
+            float b = (row[x].blue / 255.0f) * wb * gain;
+
+            r = (r - 0.5f) * contrast + 0.5f;
+            g = (g - 0.5f) * contrast + 0.5f;
+            b = (b - 0.5f) * contrast + 0.5f;
+
+            const float l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            r = l + (r - l) * sat;
+            g = l + (g - l) * sat;
+            b = l + (b - l) * sat;
+
+            auto tone = [](float v) {
+                v = std::max(0.0f, v);
+                return v / (1.0f + 0.18f * v);
+            };
+            row[x].red   = static_cast<uint8_t>(clampf(tone(r), 0.0f, 1.0f) * 255.0f + 0.5f);
+            row[x].green = static_cast<uint8_t>(clampf(tone(g), 0.0f, 1.0f) * 255.0f + 0.5f);
+            row[x].blue  = static_cast<uint8_t>(clampf(tone(b), 0.0f, 1.0f) * 255.0f + 0.5f);
+        }
+    }
+}
+
+static bool WrapAeCpu(const PF_LayerDef& ae, NvCVImage* out) {
+    if (!ae.data || !out) return false;
+    const NvCV_Status st = NvCVImage_Init(out,
+                                         static_cast<unsigned>(ae.width),
+                                         static_cast<unsigned>(ae.height),
+                                         ae.rowbytes,
+                                         ae.data,
+                                         NVCV_ARGB,
+                                         NVCV_U8,
+                                         NVCV_CHUNKY,
+                                         NVCV_CPU);
+    return st == NVCV_SUCCESS;
+}
+
+static bool RunNvidiaScale(const PF_LayerDef& input,
+                           PF_LayerDef* output,
+                           bool fastUpscale,
+                           int quality,
+                           float strength) {
+    if (!input.data || !output || !output->data) return false;
+
+    NvVFX_Handle fx = nullptr;
+    NvCVImage srcCpu{}, dstCpu{}, srcGpu{}, dstGpu{};
+    bool ok = false;
+
+    if (!WrapAeCpu(input, &srcCpu) || !WrapAeCpu(*output, &dstCpu)) return false;
+
+    NvCV_Status st = NvCVImage_Alloc(&srcGpu, input.width, input.height, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY, NVCV_GPU, 1);
+    if (st != NVCV_SUCCESS) goto cleanup;
+    st = NvCVImage_Alloc(&dstGpu, output->width, output->height, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY, NVCV_GPU, 1);
+    if (st != NVCV_SUCCESS) goto cleanup;
+
+    st = NvCVImage_Transfer(&srcCpu, &srcGpu, 1.0f, nullptr, nullptr);
+    if (st != NVCV_SUCCESS) goto cleanup;
+
+    if (fastUpscale) {
+        st = NvVFX_CreateEffect(NVVFX_FX_SR_UPSCALE, &fx);
+    } else {
+        st = NvVFX_CreateEffect("Video Super Res", &fx);
+        if (st != NVCV_SUCCESS) st = NvVFX_CreateEffect(NVVFX_FX_SUPER_RES, &fx);
+    }
+    if (st != NVCV_SUCCESS || !fx) goto cleanup;
+
+    if (!fastUpscale) {
+        NvVFX_SetU32(fx, NVVFX_MODE, static_cast<unsigned>(std::max(1, std::min(4, quality))));
+    }
+    NvVFX_SetF32(fx, NVVFX_STRENGTH, clampf(strength, 0.0f, 1.0f));
+    st = NvVFX_Load(fx);
+    if (st != NVCV_SUCCESS) goto cleanup;
+
+    st = NvVFX_SetImage(fx, NVVFX_INPUT_IMAGE, &srcGpu);
+    if (st != NVCV_SUCCESS) goto cleanup;
+    st = NvVFX_SetImage(fx, NVVFX_OUTPUT_IMAGE, &dstGpu);
+    if (st != NVCV_SUCCESS) goto cleanup;
+    st = NvVFX_Run(fx, 0);
+    if (st != NVCV_SUCCESS) goto cleanup;
+
+    st = NvCVImage_Transfer(&dstGpu, &dstCpu, 1.0f, nullptr, nullptr);
+    ok = (st == NVCV_SUCCESS);
+
+cleanup:
+    if (fx) NvVFX_DestroyEffect(fx);
+    NvCVImage_Dealloc(&srcGpu);
+    NvCVImage_Dealloc(&dstGpu);
+    return ok;
+}
+
+static bool RunNvidiaFrameGen(const PF_LayerDef& prev,
+                              const PF_LayerDef& next,
+                              PF_LayerDef* output,
+                              float timestep,
+                              int model) {
+    NvVFX_Handle fx = nullptr;
+    NvCVImage prevCpu{}, nextCpu{}, outCpu{}, prevGpu{}, nextGpu{}, outGpu{};
+    bool ok = false;
+
+    if (!WrapAeCpu(prev, &prevCpu) || !WrapAeCpu(next, &nextCpu) || !WrapAeCpu(*output, &outCpu)) return false;
+    if (NvCVImage_Alloc(&prevGpu, prev.width, prev.height, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY, NVCV_GPU, 1) != NVCV_SUCCESS) goto cleanup;
+    if (NvCVImage_Alloc(&nextGpu, next.width, next.height, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY, NVCV_GPU, 1) != NVCV_SUCCESS) goto cleanup;
+    if (NvCVImage_Alloc(&outGpu, output->width, output->height, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY, NVCV_GPU, 1) != NVCV_SUCCESS) goto cleanup;
+
+    if (NvCVImage_Transfer(&prevCpu, &prevGpu, 1.0f, nullptr, nullptr) != NVCV_SUCCESS) goto cleanup;
+    if (NvCVImage_Transfer(&nextCpu, &nextGpu, 1.0f, nullptr, nullptr) != NVCV_SUCCESS) goto cleanup;
+
+    if (NvVFX_CreateEffect(NVVFX_FX_VIDEO_FRAME_GENERATION, &fx) != NVCV_SUCCESS || !fx) goto cleanup;
+    NvVFX_SetU32(fx, NVVFX_INPUT_WIDTH, static_cast<unsigned>(prev.width));
+    NvVFX_SetU32(fx, NVVFX_INPUT_HEIGHT, static_cast<unsigned>(prev.height));
+    NvVFX_SetU32(fx, NVVFX_MODE, static_cast<unsigned>(std::max(0, std::min(2, model))));
+    NvVFX_SetU32(fx, NS_VFG_FRAME_MULTIPLIER, 0);
+    if (NvVFX_Load(fx) != NVCV_SUCCESS) goto cleanup;
+
+    if (NvVFX_SetImage(fx, NVVFX_INPUT_IMAGE_0, &prevGpu) != NVCV_SUCCESS) goto cleanup;
+    if (NvVFX_SetImage(fx, NVVFX_INPUT_IMAGE_1, &nextGpu) != NVCV_SUCCESS) goto cleanup;
+    if (NvVFX_SetImage(fx, NVVFX_OUTPUT_IMAGE, &outGpu) != NVCV_SUCCESS) goto cleanup;
+    if (NvVFX_SetF32(fx, NS_VFG_TIMESTEP, clampf(timestep, 0.001f, 0.999f)) != NVCV_SUCCESS) goto cleanup;
+    if (NvVFX_Run(fx, 0) != NVCV_SUCCESS) goto cleanup;
+    if (NvCVImage_Transfer(&outGpu, &outCpu, 1.0f, nullptr, nullptr) != NVCV_SUCCESS) goto cleanup;
+    ok = true;
+
+cleanup:
+    if (fx) NvVFX_DestroyEffect(fx);
+    NvCVImage_Dealloc(&prevGpu);
+    NvCVImage_Dealloc(&nextGpu);
+    NvCVImage_Dealloc(&outGpu);
+    return ok;
+}
+
+static bool RunNeuralAA(const PF_LayerDef& input, PF_LayerDef* output, int quality, float strength) {
+    const int tw = input.width * 2;
+    const int th = input.height * 2;
+    if (tw > 7680 || th > 4320) return false;
+
+    std::vector<uint8_t> temp(static_cast<size_t>(tw) * th * sizeof(PF_Pixel8));
+    PF_LayerDef tempWorld = *output;
+    tempWorld.width = tw;
+    tempWorld.height = th;
+    tempWorld.rowbytes = tw * static_cast<A_long>(sizeof(PF_Pixel8));
+    tempWorld.data = temp.data();
+
+    if (!RunNvidiaScale(input, &tempWorld, false, quality, strength)) return false;
+    CopyOrScaleBilinear(tempWorld, output);
+    return true;
+}
+
+static PF_Err RenderFrameInterpolation(PF_InData* in_data,
+                                       PF_ParamDef* params[],
+                                       PF_LayerDef* output) {
+    PF_Err err = PF_Err_NONE, err2 = PF_Err_NONE;
+    const double sourceFps = std::max(1.0, params[P_SOURCE_FPS]->u.fs_d.value);
+    const double ticksPerSourceFrame = static_cast<double>(in_data->time_scale) / sourceFps;
+    if (ticksPerSourceFrame < 1.0) {
+        CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
