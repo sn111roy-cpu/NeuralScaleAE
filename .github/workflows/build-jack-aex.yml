@@ -1,0 +1,39 @@
+name: Build JACK Neural AEX
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - "src/OpenScale*"
+      - "src/open_chunks/**"
+      - "NeuralScaleOpen.vcxproj"
+      - "scripts/*open.ps1"
+      - "panel/JACK_Neural_Studio.jsx"
+      - ".github/workflows/build-jack-aex.yml"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build JACK x64 AEX
+        shell: powershell
+        run: .\scripts\build-open.ps1
+      - name: Package small build
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item build\open\Release\JACKNeuralOpenGPU.aex package\
+          Copy-Item panel\JACK_Neural_Studio.jsx package\
+          Compress-Archive -Path package\* -DestinationPath JACK_Neural_AEX_Panel.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JACK-Neural-AEX-Panel
+          path: JACK_Neural_AEX_Panel.zip
+          if-no-files-found: error
