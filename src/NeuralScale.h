@@ -1,7 +1,5 @@
 #pragma once
 
-#define PF_DEEP_COLOR_AWARE 0
-
 #include "AEConfig.h"
 #include "entry.h"
 #include "AE_Effect.h"
