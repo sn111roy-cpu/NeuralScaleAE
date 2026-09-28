@@ -36,7 +36,7 @@ static bool RunRealESRGAN(const PF_LayerDef& input, PF_LayerDef* output, bool re
     if (!SaveLayerPng(input, in)) goto cleanup;
 
     {
-        float requested = output->width / static_cast<float>(std::max(1L, input.width));
+        float requested = output->width / static_cast<float>(std::max<A_long>(1, input.width));
         int toolScale = restorationOnly ? 2 : (requested <= 2.0f ? 2 : 4);
         std::wstring model = strength < 0.35f ? L"realesrnet-x4plus" : L"realesrgan-x4plus";
         std::wstring args = L"-i \"" + in + L"\" -o \"" + out + L"\" -n " + model +
@@ -100,7 +100,7 @@ static PF_Err GlobalSetup(PF_InData*, PF_OutData* out_data, PF_ParamDef*[], PF_L
     return PF_Err_NONE;
 }
 
-static PF_Err ParamsSetup(PF_InData*, PF_OutData* out_data, PF_ParamDef*[], PF_LayerDef*) {
+static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*[], PF_LayerDef*) {
     PF_ParamDef def;
     AEFX_CLR_STRUCT(def);
     PF_ADD_POPUP("Preset", 6, 2, "Custom|Realistic|Cinematic|Skin Detail|Environment Detail|Clean 4K", OD_PRESET);
