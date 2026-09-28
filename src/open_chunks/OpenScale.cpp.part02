@@ -1,0 +1,120 @@
+
+static PF_Err Render(PF_InData* in_data, PF_OutData*, PF_ParamDef* params[], PF_LayerDef* output) {
+    const A_long mode = params[OP_MODE]->u.pd.value;
+    const A_long preset = params[OP_PRESET]->u.pd.value;
+    float strength = static_cast<float>(params[OP_STRENGTH]->u.fs_d.value / 100.0);
+    float gradeStrength = static_cast<float>(params[OP_GRADE_STRENGTH]->u.fs_d.value);
+    float exposure = static_cast<float>(params[OP_EXPOSURE]->u.fs_d.value);
+    float contrast = static_cast<float>(params[OP_CONTRAST]->u.fs_d.value);
+    float saturation = static_cast<float>(params[OP_SATURATION]->u.fs_d.value);
+
+    switch (preset) {
+        case 2: strength = 0.55f; gradeStrength = 42; contrast = 104; saturation = 102; break;
+        case 3: strength = 0.50f; gradeStrength = 62; exposure -= 0.08f; contrast = 112; saturation = 96; break;
+        case 4: strength = 0.42f; gradeStrength = 36; contrast = 101; saturation = 101; break;
+        case 5: strength = 0.68f; gradeStrength = 48; contrast = 108; saturation = 104; break;
+        case 6: strength = 0.58f; gradeStrength = 34; contrast = 103; saturation = 100; break;
+        default: break;
+    }
+
+    switch (mode) {
+        case OM_SUPER_RES:
+        case OM_FAST_UPSCALE:
+            if (!RunRealESRGAN(params[OP_INPUT]->u.ld, output, false, strength))
+                CopyOrScaleBilinear(params[OP_INPUT]->u.ld, output);
+            break;
+
+        case OM_FRAME_INTERP:
+            return RenderFrameInterpolation(in_data, params, output);
+
+        case OM_NEURAL_AA:
+            if (!RunRealESRGAN(params[OP_INPUT]->u.ld, output, true, strength))
+                CopyOrScaleBilinear(params[OP_INPUT]->u.ld, output);
+            break;
+
+        case OM_SMART_COLOR:
+            CopyOrScaleBilinear(params[OP_INPUT]->u.ld, output);
+            SmartGrade(output, gradeStrength, exposure, contrast, saturation);
+            break;
+
+        case OM_NEURAL_RENDER:
+            if (!RunRealESRGAN(params[OP_INPUT]->u.ld, output, false, strength))
+                CopyOrScaleBilinear(params[OP_INPUT]->u.ld, output);
+            SmartGrade(output, gradeStrength, exposure, contrast, saturation);
+            break;
+
+        case OM_DENOISE:
+            if (!RunRealESRGAN(params[OP_INPUT]->u.ld, output, true, std::min(strength, 0.30f)))
+                CopyOrScaleBilinear(params[OP_INPUT]->u.ld, output);
+            break;
+
+        case OM_DEBLUR:
+            if (!RunRealESRGAN(params[OP_INPUT]->u.ld, output, true, std::max(strength, 0.55f)))
+                CopyOrScaleBilinear(params[OP_INPUT]->u.ld, output);
+            break;
+
+        default:
+            CopyOrScaleBilinear(params[OP_INPUT]->u.ld, output);
+            break;
+    }
+    return PF_Err_NONE;
+}
+
+static PF_Handle AllocDependencyString(PF_InData* in_data, const char* text) {
+    const size_t len = std::strlen(text) + 1;
+    PF_Handle h = PF_NEW_HANDLE(static_cast<A_long>(len));
+    if (!h) return nullptr;
+    char* dst = static_cast<char*>(PF_LOCK_HANDLE(h));
+    if (dst) {
+        std::memcpy(dst, text, len);
+        PF_UNLOCK_HANDLE(h);
+    }
+    return h;
+}
+
+static PF_Err DescribeDependencies(PF_InData* in_data, void* extra) {
+    PF_ExtDependenciesExtra* dep = reinterpret_cast<PF_ExtDependenciesExtra*>(extra);
+    if (dep && dep->check_type == PF_DepCheckType_ALL_DEPENDENCIES) {
+        dep->dependencies_strH = AllocDependencyString(
+            in_data,
+            "Bundled Real-ESRGAN ncnn Vulkan and RIFE ncnn Vulkan tools. No NVIDIA NGC, CUDA SDK, PyTorch or Maxine runtime required. A Vulkan-capable GPU driver is required for AI modes.");
+    }
+    return PF_Err_NONE;
+}
+
+} // namespace
+
+extern "C" DllExport PF_Err PluginDataEntryFunction2(
+    PF_PluginDataPtr inPtr,
+    PF_PluginDataCB2 inPluginDataCallBackPtr,
+    SPBasicSuite*,
+    const char*,
+    const char*) {
+    return PF_REGISTER_EFFECT_EXT2(inPtr, inPluginDataCallBackPtr,
+                                   NSO_NAME, NSO_MATCH_NAME, NSO_CATEGORY,
+                                   AE_RESERVED_INFO, "EffectMain",
+                                   "https://github.com/sn111roy-cpu/NeuralScaleAE");
+}
+
+PF_Err EffectMain(PF_Cmd cmd,
+                  PF_InData* in_data,
+                  PF_OutData* out_data,
+                  PF_ParamDef* params[],
+                  PF_LayerDef* output,
+                  void* extra) {
+    try {
+        switch (cmd) {
+            case PF_Cmd_ABOUT: return About(in_data, out_data, params, output);
+            case PF_Cmd_GLOBAL_SETUP: return GlobalSetup(in_data, out_data, params, output);
+            case PF_Cmd_PARAMS_SETUP: return ParamsSetup(in_data, out_data, params, output);
+            case PF_Cmd_FRAME_SETUP: return FrameSetup(in_data, out_data, params, output);
+            case PF_Cmd_RENDER: return Render(in_data, out_data, params, output);
+            case PF_Cmd_GET_EXTERNAL_DEPENDENCIES: return DescribeDependencies(in_data, extra);
+            default: return PF_Err_NONE;
+        }
+    } catch (const PF_Err& e) {
+        return e;
+    } catch (...) {
+        return PF_Err_INTERNAL_STRUCT_DAMAGED;
+    }
+}
