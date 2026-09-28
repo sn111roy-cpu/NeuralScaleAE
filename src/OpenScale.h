@@ -26,9 +26,9 @@
 #define NSO_STAGE_VERSION PF_Stage_DEVELOP
 #define NSO_BUILD_VERSION 1
 
-#define NSO_NAME "NeuralScale Open GPU"
-#define NSO_MATCH_NAME "NeuralScale.OpenGPU"
-#define NSO_CATEGORY "NeuralScale"
+#define NSO_NAME "JACK Neural OpenGPU"
+#define NSO_MATCH_NAME "JACK.NeuralOpenGPU"
+#define NSO_CATEGORY "JACK AI"
 
 enum OpenMode {
     OM_SUPER_RES = 1,
