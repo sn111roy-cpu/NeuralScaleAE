@@ -22,7 +22,7 @@
 #include "nvVideoEffects.h"
 
 #define NS_MAJOR_VERSION 0
-#define NS_MINOR_VERSION 2
+#define NS_MINOR_VERSION 3
 #define NS_BUG_VERSION   0
 #define NS_STAGE_VERSION PF_Stage_DEVELOP
 #define NS_BUILD_VERSION 1
@@ -60,6 +60,8 @@ enum NeuralMode {
     MODE_NEURAL_AA,
     MODE_SMART_COLOR,
     MODE_NEURAL_RENDER,
+    MODE_DENOISE,
+    MODE_DEBLUR,
     MODE_DLSS5_BRIDGE,
     MODE_DLSS_SR_BRIDGE,
     MODE_DLAA_BRIDGE
@@ -67,6 +69,7 @@ enum NeuralMode {
 
 enum Params {
     P_INPUT = 0,
+    P_PRESET,
     P_MODE,
     P_SCALE,
     P_QUALITY,
@@ -81,7 +84,8 @@ enum Params {
 };
 
 enum DiskIds {
-    D_MODE = 1,
+    D_PRESET = 1,
+    D_MODE,
     D_SCALE,
     D_QUALITY,
     D_STRENGTH,
