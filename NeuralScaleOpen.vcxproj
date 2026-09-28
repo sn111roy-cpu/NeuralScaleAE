@@ -19,7 +19,7 @@
   <PropertyGroup>
     <OutDir>$(ProjectDir)build\open\Release\</OutDir>
     <IntDir>$(ProjectDir)build\open\obj\Release\</IntDir>
-    <TargetName>NeuralScaleOpenGPU</TargetName>
+    <TargetName>JACKNeuralOpenGPU</TargetName>
     <TargetExt>.aex</TargetExt>
     <IgnoreImportLibrary>true</IgnoreImportLibrary>
   </PropertyGroup>
