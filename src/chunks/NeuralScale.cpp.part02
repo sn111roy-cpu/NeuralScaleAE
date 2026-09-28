@@ -1,0 +1,164 @@
+        return PF_Err_NONE;
+    }
+
+    const double q = static_cast<double>(in_data->current_time) / ticksPerSourceFrame;
+    const double baseIndex = std::floor(q + 1e-8);
+    float phase = static_cast<float>(q - baseIndex);
+    if (phase < 0.001f || phase > 0.999f) {
+        CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
+        return PF_Err_NONE;
+    }
+
+    const A_long t0 = static_cast<A_long>(std::llround(baseIndex * ticksPerSourceFrame));
+    const A_long t1 = static_cast<A_long>(std::llround((baseIndex + 1.0) * ticksPerSourceFrame));
+    PF_ParamDef p0, p1;
+    AEFX_CLR_STRUCT(p0);
+    AEFX_CLR_STRUCT(p1);
+
+    ERR(PF_CHECKOUT_PARAM(in_data, P_INPUT, t0, in_data->time_step, in_data->time_scale, &p0));
+    ERR(PF_CHECKOUT_PARAM(in_data, P_INPUT, t1, in_data->time_step, in_data->time_scale, &p1));
+
+    if (!err && p0.u.ld.data && p1.u.ld.data) {
+        const int model = static_cast<int>(params[P_FRAME_MODEL]->u.pd.value) - 1;
+        if (!RunNvidiaFrameGen(p0.u.ld, p1.u.ld, output, phase, model)) {
+            BlendFrames(p0.u.ld, p1.u.ld, output, phase);
+        }
+    } else {
+        CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
+    }
+
+    ERR2(PF_CHECKIN_PARAM(in_data, &p0));
+    ERR2(PF_CHECKIN_PARAM(in_data, &p1));
+    return err;
+}
+
+static PF_Err Render(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef* params[], PF_LayerDef* output) {
+    const A_long mode = params[P_MODE]->u.pd.value;
+    const int quality = static_cast<int>(params[P_QUALITY]->u.pd.value);
+    const float rtxStrength = static_cast<float>(params[P_STRENGTH]->u.fs_d.value / 100.0);
+    const float gradeStrength = static_cast<float>(params[P_GRADE_STRENGTH]->u.fs_d.value);
+    const float exposure = static_cast<float>(params[P_EXPOSURE]->u.fs_d.value);
+    const float contrast = static_cast<float>(params[P_CONTRAST]->u.fs_d.value);
+    const float saturation = static_cast<float>(params[P_SATURATION]->u.fs_d.value);
+
+    switch (mode) {
+        case MODE_VSR:
+            if (!RunNvidiaScale(params[P_INPUT]->u.ld, output, false, quality, rtxStrength))
+                CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
+            break;
+
+        case MODE_UPSCALE:
+            if (!RunNvidiaScale(params[P_INPUT]->u.ld, output, true, quality, rtxStrength))
+                CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
+            break;
+
+        case MODE_FRAME_INTERP:
+            return RenderFrameInterpolation(in_data, params, output);
+
+        case MODE_NEURAL_AA:
+            if (!RunNeuralAA(params[P_INPUT]->u.ld, output, quality, rtxStrength))
+                CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
+            break;
+
+        case MODE_SMART_COLOR:
+            CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
+            SmartGrade(output, gradeStrength, exposure, contrast, saturation);
+            break;
+
+        case MODE_NEURAL_RENDER:
+            if (!RunNvidiaScale(params[P_INPUT]->u.ld, output, false, quality, rtxStrength))
+                CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
+            SmartGrade(output, gradeStrength, exposure, contrast, saturation);
+            break;
+
+        case MODE_DLSS5_BRIDGE:
+            CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
+            SetDependencyMessage(out_data, "DLSS 5 bridge: official/authorized DLSS 5 Neural Rendering SDK is not bundled. This mode is a safe placeholder, not fake DLSS 5.");
+            out_data->out_flags |= PF_OutFlag_DISPLAY_ERROR_MESSAGE;
+            break;
+
+        case MODE_DLSS_SR_BRIDGE:
+            CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
+            SetDependencyMessage(out_data, "DLSS Super Resolution bridge needs the authorized DLSS/Streamline package plus engine motion/depth/exposure inputs. Use RTX Video Super Resolution for normal footage.");
+            out_data->out_flags |= PF_OutFlag_DISPLAY_ERROR_MESSAGE;
+            break;
+
+        case MODE_DLAA_BRIDGE:
+            CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
+            SetDependencyMessage(out_data, "DLAA bridge needs the authorized DLSS package and engine temporal guides. Use RTX Neural AA for rendered video without those guides.");
+            out_data->out_flags |= PF_OutFlag_DISPLAY_ERROR_MESSAGE;
+            break;
+
+        default:
+            CopyOrScaleBilinear(params[P_INPUT]->u.ld, output);
+            break;
+    }
+    return PF_Err_NONE;
+}
+
+static PF_Handle AllocDependencyString(PF_InData* in_data, const char* text) {
+    if (!text) return nullptr;
+    const size_t len = std::strlen(text) + 1;
+    PF_Handle h = PF_NEW_HANDLE(static_cast<A_long>(len));
+    if (!h) return nullptr;
+    char* dst = static_cast<char*>(PF_LOCK_HANDLE(h));
+    if (dst) {
+        std::memcpy(dst, text, len);
+        PF_UNLOCK_HANDLE(h);
+    }
+    return h;
+}
+
+static PF_Err DescribeDependencies(PF_InData* in_data, void* extra) {
+    PF_ExtDependenciesExtra* dep = reinterpret_cast<PF_ExtDependenciesExtra*>(extra);
+    if (!dep) return PF_Err_NONE;
+    if (dep->check_type == PF_DepCheckType_ALL_DEPENDENCIES) {
+        dep->dependencies_strH = AllocDependencyString(
+            in_data,
+            "NVIDIA Video Effects SDK runtime. Install VFX SDK Core plus nvvfxvideosuperres, nvvfxupscale and Video Frame Generation feature/models. DLSS bridge modes additionally require authorized NVIDIA DLSS SDK access.");
+    }
+    return PF_Err_NONE;
+}
+
+} // namespace
+
+extern "C" DllExport PF_Err PluginDataEntryFunction2(
+    PF_PluginDataPtr inPtr,
+    PF_PluginDataCB2 inPluginDataCallBackPtr,
+    SPBasicSuite*,
+    const char*,
+    const char*) {
+    PF_Err result = PF_Err_INVALID_CALLBACK;
+    result = PF_REGISTER_EFFECT_EXT2(inPtr,
+                                     inPluginDataCallBackPtr,
+                                     NS_NAME,
+                                     NS_MATCH_NAME,
+                                     NS_CATEGORY,
+                                     AE_RESERVED_INFO,
+                                     "EffectMain",
+                                     "https://github.com/sn111roy-cpu/NeuralScaleAE");
+    return result;
+}
+
+PF_Err EffectMain(PF_Cmd cmd,
+                  PF_InData* in_data,
+                  PF_OutData* out_data,
+                  PF_ParamDef* params[],
+                  PF_LayerDef* output,
+                  void* extra) {
+    try {
+        switch (cmd) {
+            case PF_Cmd_ABOUT: return About(in_data, out_data, params, output);
+            case PF_Cmd_GLOBAL_SETUP: return GlobalSetup(in_data, out_data, params, output);
+            case PF_Cmd_PARAMS_SETUP: return ParamsSetup(in_data, out_data, params, output);
+            case PF_Cmd_FRAME_SETUP: return FrameSetup(in_data, out_data, params, output);
+            case PF_Cmd_RENDER: return Render(in_data, out_data, params, output);
+            case PF_Cmd_GET_EXTERNAL_DEPENDENCIES: return DescribeDependencies(in_data, extra);
+            default: return PF_Err_NONE;
+        }
+    } catch (const PF_Err& e) {
+        return e;
+    } catch (...) {
+        return PF_Err_INTERNAL_STRUCT_DAMAGED;
+    }
+}
