@@ -31,14 +31,14 @@ jobs:
         shell: powershell
         run: |
           $u = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip"
-          Invoke-WebRequest -Uri $u -OutFile realesrgan.zip
+          & curl.exe -L --retry 3 --retry-delay 2 -o realesrgan.zip $u
           Expand-Archive realesrgan.zip -DestinationPath ext\re -Force
 
       - name: Download RIFE portable
         shell: powershell
         run: |
           $u = "https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-windows.zip"
-          Invoke-WebRequest -Uri $u -OutFile rife.zip
+          & curl.exe -L --retry 3 --retry-delay 2 -o rife.zip $u
           Expand-Archive rife.zip -DestinationPath ext\rife -Force
 
       - name: Package trimmed tools
