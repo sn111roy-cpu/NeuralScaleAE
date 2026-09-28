@@ -1,0 +1,85 @@
+name: Build JACK Neural Lite
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - "src/OpenScale*"
+      - "src/open_chunks/**"
+      - "NeuralScaleOpen.vcxproj"
+      - "scripts/*open.ps1"
+      - "panel/JACK_Neural_Studio.jsx"
+      - ".github/workflows/build-jack-lite.yml"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build JACK AEX
+        shell: powershell
+        run: .\scripts\build-open.ps1
+
+      - name: Download Real-ESRGAN portable
+        shell: powershell
+        run: |
+          $u = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip"
+          Invoke-WebRequest -Uri $u -OutFile realesrgan.zip
+          Expand-Archive realesrgan.zip -DestinationPath ext\re -Force
+
+      - name: Download RIFE portable
+        shell: powershell
+        run: |
+          $u = "https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-windows.zip"
+          Invoke-WebRequest -Uri $u -OutFile rife.zip
+          Expand-Archive rife.zip -DestinationPath ext\rife -Force
+
+      - name: Package trimmed tools
+        shell: powershell
+        run: |
+          $root = "package\JACK_Neural_Studio"
+          New-Item -ItemType Directory -Force "$root\tools\realesrgan" | Out-Null
+          New-Item -ItemType Directory -Force "$root\tools\rife\models\rife-v4.6" | Out-Null
+          New-Item -ItemType Directory -Force "$root\panel" | Out-Null
+
+          Copy-Item build\open\Release\JACKNeuralOpenGPU.aex "$root\"
+          Copy-Item panel\JACK_Neural_Studio.jsx "$root\panel\"
+
+          $re = Get-ChildItem ext\re -Recurse -Filter realesrgan-ncnn-vulkan.exe | Select-Object -First 1
+          if (-not $re) { throw "Real-ESRGAN exe not found" }
+          Copy-Item $re.FullName "$root\tools\realesrgan\"
+          Get-ChildItem $re.Directory.FullName -Filter *.dll | ForEach-Object { Copy-Item $_.FullName "$root\tools\realesrgan\" }
+          foreach ($name in @("realesrgan-x4plus.param","realesrgan-x4plus.bin","realesrnet-x4plus.param","realesrnet-x4plus.bin")) {
+            $f = Get-ChildItem $re.Directory.FullName -Recurse -Filter $name | Select-Object -First 1
+            if ($f) { Copy-Item $f.FullName "$root\tools\realesrgan\" }
+          }
+
+          $rf = Get-ChildItem ext\rife -Recurse -Filter rife-ncnn-vulkan.exe | Select-Object -First 1
+          if (-not $rf) { throw "RIFE exe not found" }
+          Copy-Item $rf.FullName "$root\tools\rife\"
+          Get-ChildItem $rf.Directory.FullName -Filter *.dll | ForEach-Object { Copy-Item $_.FullName "$root\tools\rife\" }
+          $m = Get-ChildItem $rf.Directory.FullName -Recurse -Directory | Where-Object { $_.Name -eq "rife-v4.6" } | Select-Object -First 1
+          if (-not $m) { throw "rife-v4.6 model not found" }
+          Copy-Item "$($m.FullName)\*" "$root\tools\rife\models\rife-v4.6\" -Recurse -Force
+
+          @"
+JACK Neural Studio Lite
+Includes JACK Neural OpenGPU + ScriptUI panel + trimmed Real-ESRGAN/RIFE runtime.
+No NGC/Maxine installation required for these open-GPU features.
+"@ | Set-Content "$root\README_LITE.txt"
+
+          Compress-Archive -Path package\JACK_Neural_Studio -DestinationPath JACK_Neural_Studio_Lite.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JACK-Neural-Studio-Lite
+          path: JACK_Neural_Studio_Lite.zip
+          if-no-files-found: error
+          compression-level: 0
