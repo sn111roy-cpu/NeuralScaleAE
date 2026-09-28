@@ -1,0 +1,311 @@
+#include "OpenScale.h"
+
+namespace {
+
+static inline float clampf(float v, float lo, float hi) {
+    return std::max(lo, std::min(hi, v));
+}
+
+static float ScaleFromPopup(A_long value) {
+    switch (value) {
+        case 1: return 4.0f / 3.0f;
+        case 2: return 1.5f;
+        case 3: return 2.0f;
+        case 4: return 3.0f;
+        case 5: return 4.0f;
+        default: return 2.0f;
+    }
+}
+
+static bool IsResizeMode(A_long mode) {
+    return mode == OM_SUPER_RES || mode == OM_FAST_UPSCALE || mode == OM_NEURAL_RENDER;
+}
+
+static std::wstring PluginDir() {
+    HMODULE hm = nullptr;
+    wchar_t buf[MAX_PATH] = {};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&PluginDir), &hm)) {
+        return L"";
+    }
+    if (!GetModuleFileNameW(hm, buf, MAX_PATH)) return L"";
+    std::wstring p(buf);
+    const size_t pos = p.find_last_of(L"\\/");
+    return (pos == std::wstring::npos) ? L"" : p.substr(0, pos);
+}
+
+static std::wstring TempBase() {
+    wchar_t tempPath[MAX_PATH] = {};
+    wchar_t tempFile[MAX_PATH] = {};
+    if (!GetTempPathW(MAX_PATH, tempPath)) return L"";
+    if (!GetTempFileNameW(tempPath, L"NSO", 0, tempFile)) return L"";
+    DeleteFileW(tempFile);
+    return std::wstring(tempFile);
+}
+
+static bool ComReady(bool& doUninit) {
+    doUninit = false;
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(hr)) {
+        doUninit = true;
+        return true;
+    }
+    return hr == RPC_E_CHANGED_MODE;
+}
+
+static bool SaveLayerPng(const PF_LayerDef& layer, const std::wstring& path) {
+    if (!layer.data || layer.width <= 0 || layer.height <= 0) return false;
+    bool uninit = false;
+    if (!ComReady(uninit)) return false;
+
+    IWICImagingFactory* factory = nullptr;
+    IWICStream* stream = nullptr;
+    IWICBitmapEncoder* encoder = nullptr;
+    IWICBitmapFrameEncode* frame = nullptr;
+    IPropertyBag2* props = nullptr;
+    bool ok = false;
+
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&factory));
+    if (FAILED(hr)) goto cleanup;
+    hr = factory->CreateStream(&stream);
+    if (FAILED(hr)) goto cleanup;
+    hr = stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE);
+    if (FAILED(hr)) goto cleanup;
+    hr = factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder);
+    if (FAILED(hr)) goto cleanup;
+    hr = encoder->Initialize(stream, WICBitmapEncoderNoCache);
+    if (FAILED(hr)) goto cleanup;
+    hr = encoder->CreateNewFrame(&frame, &props);
+    if (FAILED(hr)) goto cleanup;
+    hr = frame->Initialize(props);
+    if (FAILED(hr)) goto cleanup;
+    hr = frame->SetSize(static_cast<UINT>(layer.width), static_cast<UINT>(layer.height));
+    if (FAILED(hr)) goto cleanup;
+
+    WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+    hr = frame->SetPixelFormat(&format);
+    if (FAILED(hr) || format != GUID_WICPixelFormat32bppBGRA) goto cleanup;
+
+    {
+        const UINT stride = static_cast<UINT>(layer.width * 4);
+        std::vector<BYTE> bgra(static_cast<size_t>(stride) * layer.height);
+        for (A_long y = 0; y < layer.height; ++y) {
+            const PF_Pixel8* row = reinterpret_cast<const PF_Pixel8*>(
+                reinterpret_cast<const uint8_t*>(layer.data) + static_cast<size_t>(y) * layer.rowbytes);
+            BYTE* dst = bgra.data() + static_cast<size_t>(y) * stride;
+            for (A_long x = 0; x < layer.width; ++x) {
+                dst[x * 4 + 0] = row[x].blue;
+                dst[x * 4 + 1] = row[x].green;
+                dst[x * 4 + 2] = row[x].red;
+                dst[x * 4 + 3] = row[x].alpha;
+            }
+        }
+        hr = frame->WritePixels(static_cast<UINT>(layer.height), stride,
+                                static_cast<UINT>(bgra.size()), bgra.data());
+        if (FAILED(hr)) goto cleanup;
+    }
+
+    hr = frame->Commit();
+    if (FAILED(hr)) goto cleanup;
+    hr = encoder->Commit();
+    if (FAILED(hr)) goto cleanup;
+    ok = true;
+
+cleanup:
+    if (props) props->Release();
+    if (frame) frame->Release();
+    if (encoder) encoder->Release();
+    if (stream) stream->Release();
+    if (factory) factory->Release();
+    if (uninit) CoUninitialize();
+    return ok;
+}
+
+static bool LoadPngScaled(const std::wstring& path, PF_LayerDef* dst) {
+    if (!dst || !dst->data || dst->width <= 0 || dst->height <= 0) return false;
+    bool uninit = false;
+    if (!ComReady(uninit)) return false;
+
+    IWICImagingFactory* factory = nullptr;
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICFormatConverter* conv = nullptr;
+    bool ok = false;
+
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&factory));
+    if (FAILED(hr)) goto cleanup;
+    hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                            WICDecodeMetadataCacheOnDemand, &decoder);
+    if (FAILED(hr)) goto cleanup;
+    hr = decoder->GetFrame(0, &frame);
+    if (FAILED(hr)) goto cleanup;
+    hr = factory->CreateFormatConverter(&conv);
+    if (FAILED(hr)) goto cleanup;
+    hr = conv->Initialize(frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
+                          nullptr, 0.0, WICBitmapPaletteTypeCustom);
+    if (FAILED(hr)) goto cleanup;
+
+    UINT sw = 0, sh = 0;
+    hr = conv->GetSize(&sw, &sh);
+    if (FAILED(hr) || sw == 0 || sh == 0) goto cleanup;
+
+    {
+        const UINT stride = sw * 4;
+        std::vector<BYTE> src(static_cast<size_t>(stride) * sh);
+        hr = conv->CopyPixels(nullptr, stride, static_cast<UINT>(src.size()), src.data());
+        if (FAILED(hr)) goto cleanup;
+
+        const int dw = dst->width;
+        const int dh = dst->height;
+        for (int y = 0; y < dh; ++y) {
+            const float sy = ((y + 0.5f) * sh / static_cast<float>(dh)) - 0.5f;
+            const int y0 = std::max(0, std::min(static_cast<int>(sh) - 1, static_cast<int>(std::floor(sy))));
+            const int y1 = std::max(0, std::min(static_cast<int>(sh) - 1, y0 + 1));
+            const float fy = clampf(sy - std::floor(sy), 0.0f, 1.0f);
+            PF_Pixel8* drow = reinterpret_cast<PF_Pixel8*>(
+                reinterpret_cast<uint8_t*>(dst->data) + static_cast<size_t>(y) * dst->rowbytes);
+            for (int x = 0; x < dw; ++x) {
+                const float sx = ((x + 0.5f) * sw / static_cast<float>(dw)) - 0.5f;
+                const int x0 = std::max(0, std::min(static_cast<int>(sw) - 1, static_cast<int>(std::floor(sx))));
+                const int x1 = std::max(0, std::min(static_cast<int>(sw) - 1, x0 + 1));
+                const float fx = clampf(sx - std::floor(sx), 0.0f, 1.0f);
+
+                auto sample = [&](int xx, int yy, int c) -> float {
+                    return src[static_cast<size_t>(yy) * stride + static_cast<size_t>(xx) * 4 + c];
+                };
+                auto interp = [&](int c) -> uint8_t {
+                    const float a = sample(x0, y0, c) + (sample(x1, y0, c) - sample(x0, y0, c)) * fx;
+                    const float b = sample(x0, y1, c) + (sample(x1, y1, c) - sample(x0, y1, c)) * fx;
+                    return static_cast<uint8_t>(clampf(a + (b - a) * fy, 0.0f, 255.0f) + 0.5f);
+                };
+
+                drow[x].blue = interp(0);
+                drow[x].green = interp(1);
+                drow[x].red = interp(2);
+                drow[x].alpha = interp(3);
+            }
+        }
+    }
+    ok = true;
+
+cleanup:
+    if (conv) conv->Release();
+    if (frame) frame->Release();
+    if (decoder) decoder->Release();
+    if (factory) factory->Release();
+    if (uninit) CoUninitialize();
+    return ok;
+}
+
+static void CopyOrScaleBilinear(const PF_LayerDef& src, PF_LayerDef* dst) {
+    if (!src.data || !dst || !dst->data) return;
+    const int sw = src.width, sh = src.height, dw = dst->width, dh = dst->height;
+    for (int y = 0; y < dh; ++y) {
+        const float sy = ((y + 0.5f) * sh / static_cast<float>(dh)) - 0.5f;
+        const int y0 = std::max(0, std::min(sh - 1, static_cast<int>(std::floor(sy))));
+        const int y1 = std::max(0, std::min(sh - 1, y0 + 1));
+        const float fy = clampf(sy - std::floor(sy), 0.0f, 1.0f);
+        PF_Pixel8* drow = reinterpret_cast<PF_Pixel8*>(
+            reinterpret_cast<uint8_t*>(dst->data) + static_cast<size_t>(y) * dst->rowbytes);
+        const PF_Pixel8* r0 = reinterpret_cast<const PF_Pixel8*>(
+            reinterpret_cast<const uint8_t*>(src.data) + static_cast<size_t>(y0) * src.rowbytes);
+        const PF_Pixel8* r1 = reinterpret_cast<const PF_Pixel8*>(
+            reinterpret_cast<const uint8_t*>(src.data) + static_cast<size_t>(y1) * src.rowbytes);
+        for (int x = 0; x < dw; ++x) {
+            const float sx = ((x + 0.5f) * sw / static_cast<float>(dw)) - 0.5f;
+            const int x0 = std::max(0, std::min(sw - 1, static_cast<int>(std::floor(sx))));
+            const int x1 = std::max(0, std::min(sw - 1, x0 + 1));
+            const float fx = clampf(sx - std::floor(sx), 0.0f, 1.0f);
+            auto interp = [&](int c00, int c10, int c01, int c11) -> uint8_t {
+                const float a = c00 + (c10 - c00) * fx;
+                const float b = c01 + (c11 - c01) * fx;
+                return static_cast<uint8_t>(clampf(a + (b - a) * fy, 0.0f, 255.0f) + 0.5f);
+            };
+            drow[x].alpha = interp(r0[x0].alpha, r0[x1].alpha, r1[x0].alpha, r1[x1].alpha);
+            drow[x].red = interp(r0[x0].red, r0[x1].red, r1[x0].red, r1[x1].red);
+            drow[x].green = interp(r0[x0].green, r0[x1].green, r1[x0].green, r1[x1].green);
+            drow[x].blue = interp(r0[x0].blue, r0[x1].blue, r1[x0].blue, r1[x1].blue);
+        }
+    }
+}
+
+static void RestoreScaledAlpha(const PF_LayerDef& src, PF_LayerDef* dst) {
+    if (!src.data || !dst || !dst->data) return;
+    const int sw = src.width, sh = src.height, dw = dst->width, dh = dst->height;
+    for (int y = 0; y < dh; ++y) {
+        const int sy = std::max(0, std::min(sh - 1, static_cast<int>((y + 0.5f) * sh / dh)));
+        const PF_Pixel8* srow = reinterpret_cast<const PF_Pixel8*>(
+            reinterpret_cast<const uint8_t*>(src.data) + static_cast<size_t>(sy) * src.rowbytes);
+        PF_Pixel8* drow = reinterpret_cast<PF_Pixel8*>(
+            reinterpret_cast<uint8_t*>(dst->data) + static_cast<size_t>(y) * dst->rowbytes);
+        for (int x = 0; x < dw; ++x) {
+            const int sx = std::max(0, std::min(sw - 1, static_cast<int>((x + 0.5f) * sw / dw)));
+            drow[x].alpha = srow[sx].alpha;
+        }
+    }
+}
+
+static void BlendFrames(const PF_LayerDef& a, const PF_LayerDef& b, PF_LayerDef* dst, float t) {
+    if (!a.data || !b.data || !dst || !dst->data) return;
+    t = clampf(t, 0.0f, 1.0f);
+    const int w = std::min({a.width, b.width, dst->width});
+    const int h = std::min({a.height, b.height, dst->height});
+    for (int y = 0; y < h; ++y) {
+        const PF_Pixel8* ar = reinterpret_cast<const PF_Pixel8*>(
+            reinterpret_cast<const uint8_t*>(a.data) + static_cast<size_t>(y) * a.rowbytes);
+        const PF_Pixel8* br = reinterpret_cast<const PF_Pixel8*>(
+            reinterpret_cast<const uint8_t*>(b.data) + static_cast<size_t>(y) * b.rowbytes);
+        PF_Pixel8* dr = reinterpret_cast<PF_Pixel8*>(
+            reinterpret_cast<uint8_t*>(dst->data) + static_cast<size_t>(y) * dst->rowbytes);
+        for (int x = 0; x < w; ++x) {
+            auto mix = [&](uint8_t av, uint8_t bv) -> uint8_t {
+                return static_cast<uint8_t>(av + (bv - av) * t + 0.5f);
+            };
+            dr[x].alpha = mix(ar[x].alpha, br[x].alpha);
+            dr[x].red = mix(ar[x].red, br[x].red);
+            dr[x].green = mix(ar[x].green, br[x].green);
+            dr[x].blue = mix(ar[x].blue, br[x].blue);
+        }
+    }
+}
+
+static void SmartGrade(PF_LayerDef* img, float strength, float exposureEV, float contrastPct, float saturationPct) {
+    if (!img || !img->data) return;
+    const int w = img->width, h = img->height;
+    const int sx = std::max(1, w / 160), sy = std::max(1, h / 90);
+    double mr = 0, mg = 0, mb = 0, ml = 0;
+    uint64_t n = 0;
+    for (int y = 0; y < h; y += sy) {
+        PF_Pixel8* row = reinterpret_cast<PF_Pixel8*>(
+            reinterpret_cast<uint8_t*>(img->data) + static_cast<size_t>(y) * img->rowbytes);
+        for (int x = 0; x < w; x += sx) {
+            const float r = row[x].red / 255.0f, g = row[x].green / 255.0f, b = row[x].blue / 255.0f;
+            mr += r; mg += g; mb += b; ml += 0.2126 * r + 0.7152 * g + 0.0722 * b; ++n;
+        }
+    }
+    if (!n) return;
+    mr /= n; mg /= n; mb /= n; ml /= n;
+    const float ai = clampf(strength / 100.0f, 0.0f, 1.0f);
+    const double gray = std::max(1e-5, (mr + mg + mb) / 3.0);
+    const float wr = static_cast<float>(std::pow(gray / std::max(1e-5, mr), 0.35 * ai));
+    const float wg = static_cast<float>(std::pow(gray / std::max(1e-5, mg), 0.35 * ai));
+    const float wb = static_cast<float>(std::pow(gray / std::max(1e-5, mb), 0.35 * ai));
+    const float autoEV = clampf(static_cast<float>(std::log2(0.43 / std::max(0.03, ml))), -1.25f, 1.25f) * ai;
+    const float gain = std::pow(2.0f, exposureEV + autoEV), contrast = contrastPct / 100.0f, sat = saturationPct / 100.0f;
+    for (int y = 0; y < h; ++y) {
+        PF_Pixel8* row = reinterpret_cast<PF_Pixel8*>(
+            reinterpret_cast<uint8_t*>(img->data) + static_cast<size_t>(y) * img->rowbytes);
+        for (int x = 0; x < w; ++x) {
+            float r = row[x].red / 255.0f * wr * gain, g = row[x].green / 255.0f * wg * gain, b = row[x].blue / 255.0f * wb * gain;
+            r = (r - 0.5f) * contrast + 0.5f; g = (g - 0.5f) * contrast + 0.5f; b = (b - 0.5f) * contrast + 0.5f;
+            const float l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            r = l + (r - l) * sat; g = l + (g - l) * sat; b = l + (b - l) * sat;
+            auto tone = [](float v) { v = std::max(0.0f, v); return v / (1.0f + 0.18f * v); };
+            row[x].red = static_cast<uint8_t>(clampf(tone(r), 0.0f, 1.0f) * 255.0f + 0.5f);
+            row[x].green = static_cast<uint8_t>(clampf(tone(g), 0.0f, 1.0f) * 255.0f + 0.5f);
+            row[x].blue = static_cast<uint8_t>(clampf(tone(b), 0.0f, 1.0f) * 255.0f + 0.5f);
+        }
+    }
+}
