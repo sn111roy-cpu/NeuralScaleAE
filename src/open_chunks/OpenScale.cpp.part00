@@ -271,41 +271,188 @@ static void BlendFrames(const PF_LayerDef& a, const PF_LayerDef& b, PF_LayerDef*
     }
 }
 
-static void SmartGrade(PF_LayerDef* img, float strength, float exposureEV, float contrastPct, float saturationPct) {
-    if (!img || !img->data) return;
+static float smoothstepf(float a, float b, float x) {
+    const float t = clampf((x - a) / std::max(1e-6f, b - a), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static float srgbToLinear(float x) {
+    x = clampf(x, 0.0f, 1.0f);
+    return (x <= 0.04045f) ? (x / 12.92f) : std::pow((x + 0.055f) / 1.055f, 2.4f);
+}
+
+static float linearToSrgb(float x) {
+    x = std::max(0.0f, x);
+    return (x <= 0.0031308f) ? (12.92f * x) : (1.055f * std::pow(x, 1.0f / 2.4f) - 0.055f);
+}
+
+static float skinMask(float r, float g, float b) {
+    const float maxc = std::max(r, std::max(g, b));
+    const float minc = std::min(r, std::min(g, b));
+    const float chroma = maxc - minc;
+    if (chroma < 0.02f || maxc < 0.18f) return 0.0f;
+
+    float hue = 0.0f;
+    if (maxc == r) {
+        hue = 60.0f * std::fmod(((g - b) / chroma), 6.0f);
+    } else if (maxc == g) {
+        hue = 60.0f * (((b - r) / chroma) + 2.0f);
+    } else {
+        hue = 60.0f * (((r - g) / chroma) + 4.0f);
+    }
+    if (hue < 0.0f) hue += 360.0f;
+
+    const float hueMask = smoothstepf(2.0f, 18.0f, hue) * (1.0f - smoothstepf(52.0f, 68.0f, hue));
+    const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    const float lumMask = smoothstepf(0.10f, 0.25f, lum) * (1.0f - smoothstepf(0.88f, 1.0f, lum));
+    const float orderMask = smoothstepf(-0.01f, 0.05f, r - g) * smoothstepf(-0.03f, 0.04f, g - b);
+    return clampf(hueMask * lumMask * orderMask, 0.0f, 1.0f);
+}
+
+static void SmartGrade(PF_LayerDef* img,
+                       float strength,
+                       float exposureEV,
+                       float contrastPct,
+                       float saturationPct,
+                       float temperature,
+                       float tint,
+                       float vibrance,
+                       float highlights,
+                       float shadows,
+                       float skinProtect) {
+    if (!img || !img->data || img->width <= 0 || img->height <= 0) return;
+
     const int w = img->width, h = img->height;
-    const int sx = std::max(1, w / 160), sy = std::max(1, h / 90);
-    double mr = 0, mg = 0, mb = 0, ml = 0;
-    uint64_t n = 0;
+    const int sx = std::max(1, w / 180), sy = std::max(1, h / 100);
+
+    double sumR = 0.0, sumG = 0.0, sumB = 0.0, sumLogLum = 0.0;
+    uint64_t neutralN = 0, lumN = 0;
+
     for (int y = 0; y < h; y += sy) {
         PF_Pixel8* row = reinterpret_cast<PF_Pixel8*>(
             reinterpret_cast<uint8_t*>(img->data) + static_cast<size_t>(y) * img->rowbytes);
         for (int x = 0; x < w; x += sx) {
-            const float r = row[x].red / 255.0f, g = row[x].green / 255.0f, b = row[x].blue / 255.0f;
-            mr += r; mg += g; mb += b; ml += 0.2126 * r + 0.7152 * g + 0.0722 * b; ++n;
+            const float rs = row[x].red / 255.0f;
+            const float gs = row[x].green / 255.0f;
+            const float bs = row[x].blue / 255.0f;
+            const float r = srgbToLinear(rs);
+            const float g = srgbToLinear(gs);
+            const float b = srgbToLinear(bs);
+            const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+
+            if (lum > 0.015f && lum < 0.75f) {
+                sumLogLum += std::log(std::max(1e-5f, lum));
+                ++lumN;
+            }
+
+            const float mx = std::max(rs, std::max(gs, bs));
+            const float mn = std::min(rs, std::min(gs, bs));
+            const float sat = (mx > 1e-4f) ? ((mx - mn) / mx) : 0.0f;
+            if (lum > 0.04f && lum < 0.60f && sat < 0.28f) {
+                sumR += r; sumG += g; sumB += b;
+                ++neutralN;
+            }
         }
     }
-    if (!n) return;
-    mr /= n; mg /= n; mb /= n; ml /= n;
-    const float ai = clampf(strength / 100.0f, 0.0f, 1.0f);
-    const double gray = std::max(1e-5, (mr + mg + mb) / 3.0);
-    const float wr = static_cast<float>(std::pow(gray / std::max(1e-5, mr), 0.35 * ai));
-    const float wg = static_cast<float>(std::pow(gray / std::max(1e-5, mg), 0.35 * ai));
-    const float wb = static_cast<float>(std::pow(gray / std::max(1e-5, mb), 0.35 * ai));
-    const float autoEV = clampf(static_cast<float>(std::log2(0.43 / std::max(0.03, ml))), -1.25f, 1.25f) * ai;
-    const float gain = std::pow(2.0f, exposureEV + autoEV), contrast = contrastPct / 100.0f, sat = saturationPct / 100.0f;
+
+    const float mixAmount = clampf(strength / 100.0f, 0.0f, 1.0f);
+
+    float autoEV = 0.0f;
+    if (lumN > 0) {
+        const float logAvg = static_cast<float>(std::exp(sumLogLum / static_cast<double>(lumN)));
+        const float rawEV = std::log2(0.16f / std::max(0.02f, logAvg));
+        autoEV = clampf(rawEV, -0.45f, 0.45f) * 0.50f;
+    }
+
+    float wbR = 1.0f, wbG = 1.0f, wbB = 1.0f;
+    if (neutralN > 8) {
+        const float mr = static_cast<float>(sumR / neutralN);
+        const float mg = static_cast<float>(sumG / neutralN);
+        const float mb = static_cast<float>(sumB / neutralN);
+        const float gray = std::max(1e-5f, (mr + mg + mb) / 3.0f);
+        wbR = clampf(std::pow(gray / std::max(1e-5f, mr), 0.16f), 0.92f, 1.08f);
+        wbG = clampf(std::pow(gray / std::max(1e-5f, mg), 0.16f), 0.92f, 1.08f);
+        wbB = clampf(std::pow(gray / std::max(1e-5f, mb), 0.16f), 0.92f, 1.08f);
+    }
+
+    const float temp = clampf(temperature / 100.0f, -1.0f, 1.0f);
+    const float magenta = clampf(tint / 100.0f, -1.0f, 1.0f);
+    wbR *= 1.0f + temp * 0.10f + magenta * 0.035f;
+    wbG *= 1.0f - magenta * 0.055f;
+    wbB *= 1.0f - temp * 0.10f + magenta * 0.035f;
+
+    const float totalGain = std::pow(2.0f, exposureEV + autoEV);
+    const float contrastOffset = clampf((contrastPct - 100.0f) / 100.0f, -0.70f, 0.70f);
+    const float contrastPower = 1.0f + contrastOffset * 0.42f;
+    const float satBase = clampf(saturationPct / 100.0f, 0.0f, 2.0f);
+    const float vib = clampf(vibrance / 100.0f, -1.0f, 1.0f);
+    const float hi = clampf(highlights / 100.0f, -1.0f, 1.0f);
+    const float sh = clampf(shadows / 100.0f, -1.0f, 1.0f);
+    const float protect = clampf(skinProtect / 100.0f, 0.0f, 1.0f);
+
     for (int y = 0; y < h; ++y) {
         PF_Pixel8* row = reinterpret_cast<PF_Pixel8*>(
             reinterpret_cast<uint8_t*>(img->data) + static_cast<size_t>(y) * img->rowbytes);
+
         for (int x = 0; x < w; ++x) {
-            float r = row[x].red / 255.0f * wr * gain, g = row[x].green / 255.0f * wg * gain, b = row[x].blue / 255.0f * wb * gain;
-            r = (r - 0.5f) * contrast + 0.5f; g = (g - 0.5f) * contrast + 0.5f; b = (b - 0.5f) * contrast + 0.5f;
-            const float l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-            r = l + (r - l) * sat; g = l + (g - l) * sat; b = l + (b - l) * sat;
-            auto tone = [](float v) { v = std::max(0.0f, v); return v / (1.0f + 0.18f * v); };
-            row[x].red = static_cast<uint8_t>(clampf(tone(r), 0.0f, 1.0f) * 255.0f + 0.5f);
-            row[x].green = static_cast<uint8_t>(clampf(tone(g), 0.0f, 1.0f) * 255.0f + 0.5f);
-            row[x].blue = static_cast<uint8_t>(clampf(tone(b), 0.0f, 1.0f) * 255.0f + 0.5f);
+            const float origR = row[x].red / 255.0f;
+            const float origG = row[x].green / 255.0f;
+            const float origB = row[x].blue / 255.0f;
+
+            float r = srgbToLinear(origR) * wbR * totalGain;
+            float g = srgbToLinear(origG) * wbG * totalGain;
+            float b = srgbToLinear(origB) * wbB * totalGain;
+
+            const float oldLum = std::max(1e-6f, 0.2126f * r + 0.7152f * g + 0.0722f * b);
+            float newLum = 0.18f * std::pow(std::max(1e-5f, oldLum / 0.18f), contrastPower);
+
+            const float shadowW = 1.0f - smoothstepf(0.06f, 0.42f, newLum);
+            newLum += sh * 0.13f * shadowW * (1.0f - clampf(newLum, 0.0f, 1.0f));
+
+            const float highlightW = smoothstepf(0.38f, 0.90f, newLum);
+            if (hi < 0.0f) {
+                const float compression = (-hi) * 0.38f * highlightW;
+                newLum = newLum / (1.0f + compression * std::max(0.0f, newLum));
+            } else if (hi > 0.0f) {
+                newLum += hi * 0.10f * highlightW * (1.0f - clampf(newLum, 0.0f, 1.0f));
+            }
+
+            // Gentle filmic shoulder to keep bright skies/highlights from clipping harshly.
+            if (newLum > 0.62f) {
+                const float t = (newLum - 0.62f) / 0.38f;
+                const float shoulder = smoothstepf(0.0f, 1.0f, t);
+                const float rolled = 0.62f + (newLum - 0.62f) / (1.0f + 0.34f * (newLum - 0.62f));
+                newLum = newLum + (rolled - newLum) * shoulder;
+            }
+
+            const float lumScale = newLum / oldLum;
+            r *= lumScale; g *= lumScale; b *= lumScale;
+
+            float rs = clampf(linearToSrgb(r), 0.0f, 1.0f);
+            float gs = clampf(linearToSrgb(g), 0.0f, 1.0f);
+            float bs = clampf(linearToSrgb(b), 0.0f, 1.0f);
+
+            const float maxc = std::max(rs, std::max(gs, bs));
+            const float minc = std::min(rs, std::min(gs, bs));
+            const float currentSat = (maxc > 1e-4f) ? ((maxc - minc) / maxc) : 0.0f;
+            const float skin = skinMask(rs, gs, bs) * protect;
+            const float vibFactor = 1.0f + vib * 0.52f * (1.0f - currentSat);
+            float satFactor = satBase * vibFactor;
+            satFactor = 1.0f + (satFactor - 1.0f) * (1.0f - skin * 0.78f);
+
+            const float lumaS = 0.2126f * rs + 0.7152f * gs + 0.0722f * bs;
+            rs = lumaS + (rs - lumaS) * satFactor;
+            gs = lumaS + (gs - lumaS) * satFactor;
+            bs = lumaS + (bs - lumaS) * satFactor;
+
+            // Global strength is a true wet/dry mix, which keeps presets natural.
+            rs = origR + (clampf(rs, 0.0f, 1.0f) - origR) * mixAmount;
+            gs = origG + (clampf(gs, 0.0f, 1.0f) - origG) * mixAmount;
+            bs = origB + (clampf(bs, 0.0f, 1.0f) - origB) * mixAmount;
+
+            row[x].red   = static_cast<uint8_t>(clampf(rs, 0.0f, 1.0f) * 255.0f + 0.5f);
+            row[x].green = static_cast<uint8_t>(clampf(gs, 0.0f, 1.0f) * 255.0f + 0.5f);
+            row[x].blue  = static_cast<uint8_t>(clampf(bs, 0.0f, 1.0f) * 255.0f + 0.5f);
         }
     }
 }
