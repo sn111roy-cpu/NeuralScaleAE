@@ -53,8 +53,13 @@ static PF_Err GlobalSetup(PF_InData*, PF_OutData* out_data, PF_ParamDef*[], PF_L
 static PF_Err ParamsSetup(PF_InData* in_data, PF_OutData* out_data, PF_ParamDef*[], PF_LayerDef*) {
     PF_ParamDef def;
     AEFX_CLR_STRUCT(def);
-    PF_ADD_POPUP("Mode", 9, MODE_VSR,
-                 "RTX Video Super Resolution|RTX Fast Upscale|RTX Frame Interpolation|RTX Neural AA (DLAA-style)|Smart Color Grade|RTX Neural Render|DLSS 5 Bridge (SDK required)|DLSS SR Bridge (engine passes required)|DLAA Bridge (engine passes required)",
+    PF_ADD_POPUP("Preset", 6, 1,
+                 "Custom|Realistic|Cinematic|Skin Detail|Environment Detail|Clean 4K",
+                 D_PRESET);
+
+    AEFX_CLR_STRUCT(def);
+    PF_ADD_POPUP("Mode", 11, MODE_VSR,
+                 "RTX Video Super Resolution|RTX Fast Upscale|RTX Frame Interpolation|RTX Neural AA (DLAA-style)|Smart Color Grade|RTX Neural Render|RTX AI Denoise|RTX AI Deblur|DLSS 5 Bridge (SDK required)|DLSS SR Bridge (engine passes required)|DLAA Bridge (engine passes required)",
                  D_MODE);
 
     AEFX_CLR_STRUCT(def);
