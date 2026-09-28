@@ -125,10 +125,26 @@
             }
         };
 
-        var jack = header.add("statictext", undefined, "JACK");
-        jack.alignment = ["center","top"];
-        jack.graphics.font = ScriptUI.newFont("Arial", "BOLD", 30);
-        jack.graphics.foregroundColor = jack.graphics.newPen(jack.graphics.PenType.SOLID_COLOR, [1,1,1,1], 1);
+        header.orientation = "column";
+        header.alignChildren = ["center","center"];
+        header.spacing = 2;
+
+        var logo = header.add("group");
+        logo.orientation = "row";
+        logo.spacing = 0;
+        var logoLetters = ["J","A","C","K"];
+        var logoColors = [
+            [1.00,0.08,0.02,1],
+            [1.00,0.20,0.02,1],
+            [1.00,0.36,0.02,1],
+            [1.00,0.52,0.02,1]
+        ];
+        var li, lt;
+        for (li = 0; li < logoLetters.length; li++) {
+            lt = logo.add("statictext", undefined, logoLetters[li]);
+            lt.graphics.font = ScriptUI.newFont("Arial", "BOLD", 30);
+            lt.graphics.foregroundColor = lt.graphics.newPen(lt.graphics.PenType.SOLID_COLOR, logoColors[li], 1);
+        }
 
         var sub = header.add("statictext", undefined, "NEURAL STUDIO  |  DLSS 5  |  AI 4K  |  FRAME AI");
         sub.alignment = ["center","bottom"];
